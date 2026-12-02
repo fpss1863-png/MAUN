@@ -16,14 +16,12 @@
 <div id="stage" data-gauge="ring" data-size="m">
   <div id="camwrap"><video id="video" playsinline muted></video><canvas id="ov" width="960" height="540"></canvas><canvas id="bev" width="180" height="150"></canvas></div>
   <div id="edgeL" class="edge l"></div><div id="edgeR" class="edge r"></div>
-  <button id="gear" class="glass round" aria-label="الإعدادات"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  <button id="gear" class="glass round" aria-label="الإعدادات"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   <button id="ppfloat" class="glass round" hidden aria-label="تشغيل أو إيقاف الفيديو"></button>
-  <button id="rep" class="glass round" aria-label="إبلاغ"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg></button>
-  <div id="repmenu" class="glass"><button id="repL">خطوط خاطئة — إعادة معايرة</button><button id="repA">تنبيه خاطئ — إسكات</button></div>
   <div id="pill" class="pill idle"><i id="dot"></i><span id="status">جاهز</span></div>
   <div id="hudinfo"></div>
   <div id="gaugeBox">
-    <div id="spdbox"><svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="54"/><circle id="ring-fg" class="ring-fg" cx="60" cy="60" r="54" transform="rotate(-90 60 60)"/></svg>
+    <div id="spdbox"><svg viewBox="0 0 120 120"><circle class="ticks" cx="60" cy="60" r="47"/><circle class="ring-bg" cx="60" cy="60" r="54"/><circle id="ring-fg" class="ring-fg" cx="60" cy="60" r="54" transform="rotate(-90 60 60)"/></svg>
       <div class="num"><b id="spd">--</b><small>كم/س</small></div></div>
     <div class="limwrap"><div id="limit" class="sign unk"><span id="limv">؟</span></div><div id="limcap">الحد غير معروف</div></div>
   </div>
@@ -31,9 +29,9 @@
   <div id="gauge"><i id="gmark"></i></div>
   <div id="rot"><span>دوّر الجوال أفقياً</span></div>
   <div id="intro"><div class="introc">
-    <img class="logo" src="logo.png" alt="MAUN"><div class="wm">MAUN</div><div class="tag">مساعد القيادة الذكي</div><div class="ver">V 1.1</div>
+    <img class="logo" src="logo.png" alt="MAUN"><div class="wm">MAUN</div><div class="tag">مساعد القيادة الذكي</div>
     <div id="introcar"></div>
-    <div class="row"><button id="start" class="primary">ابدأ</button><label class="btn" for="file">فحص فيديو</label></div>
+    <div class="row"><button id="start" class="primary">ابدأ</button><button id="vidbtn" class="btn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5"/></svg><span>فحص فيديو</span></button></div>
   </div></div>
 </div>
 <div id="msg"></div>
@@ -41,12 +39,12 @@
 
 <div id="scrim"></div>
 <aside id="sheet" aria-label="الإعدادات">
-  <header><b>الإعدادات</b><button id="sheetx" class="x" aria-label="إغلاق">×</button></header>
+  <header><b>الإعدادات</b><button id="sheetx" class="x" aria-label="إغلاق"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
   <div id="sheetbody"></div>
 </aside>
 
 <section id="cars" hidden>
-  <header><button id="carsx" class="x" aria-label="رجوع">×</button><b id="carstitle">ملفاتي</b></header>
+  <header><button id="carsx" class="x" aria-label="رجوع"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button><b id="carstitle">ملفاتي</b></header>
   <div id="acct"></div>
   <div id="carsgrid"></div>
 </section>

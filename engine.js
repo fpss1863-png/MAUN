@@ -9,7 +9,6 @@ const video=$('video'),ov=$('ov'),octx=ov.getContext('2d');
 const pc=document.createElement('canvas');pc.width=PW;pc.height=PH;
 const pctx=pc.getContext('2d',{willReadFrequently:true});
 const bevC=$('bev'),bctx=bevC.getContext('2d');
-const ORT_FILE=navigator.gpu?'ort.webgpu.min.js':'ort.min.js';
 const loadScript=u=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=no;document.head.appendChild(s)});
 
 // ---------- رياضيات ----------
@@ -35,13 +34,14 @@ const blend=(o,n)=>o?o.map((v,i)=>v*(1-C.SM)+n[i]*C.SM):n;
 // ---------- حالة ----------
 let src='cam',calKey='pts-cam',pts=[],Hi=null,Hf=null,yF=0,yN=0,running=false,showBev=false;
 const gray=new Uint8Array(PW*PH),mask=new Uint8Array(PW*PH);
+const bevG=new Float32Array(BW*BH),bevV=new Uint8Array(BW*BH),bevRm=new Uint8Array(BW*BH),bevRs=new Float32Array(BW*BH);let ridgeMin=10;
 const bev=new Uint8Array(BW*BH),acc=new Float32Array(BW*BH),bin=new Uint8Array(BW*BH);
 const S=[0,1].map(()=>({c:null,miss:0,rej:0,y:0,cov:1,car:0,seen:false}));
 let laneW=BW/3,calib=[],base=null,bad=0,lastOff=null,lastBoth=-999,flash=0,fn=0,lastBeep=0,actx=null,wasLost=false;
 let model=null,modelP=null,dets=[],detBusy=false,limit=null,limitT=0,ocrBusy=false,tess=null,reads=[],spd=null,gpsId=null;
 
-let auto=true,earlyN=0,devPrev=0,alertOn=false,okRun=0,lastSpeak=0,muteUntil=0,alertBeeps=0,lostT=0;
-let lastProc=0,fpsN=0,fpsT=0,fpsV=0,gpsT=0,gpsAcc=99;
+let auto=true,earlyN=0,devPrev=0,alertOn=false,okRun=0,lastSpeak=0;
+let nextDet=0,detMs=80,lastCT=-1,lastProc=0,fpsN=0,fpsT=0,fpsV=0,gpsT=0,gpsAcc=99;
 function spdOK(){return spd!=null&&performance.now()-gpsT<3000&&gpsAcc<=30}
 let clarity=0,crossN=[0,0],_chipsH='',bevMap=new Int32Array(BW*BH);
 function buildBevMap(){for(let by=0;by<BH;by++)for(let bx=0;bx<BW;bx++){const[x,y]=apply(Hi,bx,by),xi=x|0,yi=y|0;bevMap[by*BW+bx]=(xi>=0&&xi<PW&&yi>=yF&&yi<yN)?yi*PW+xi:-1}}
@@ -49,9 +49,9 @@ function resetState(){S.forEach(s=>Object.assign(s,{c:null,miss:0,rej:0,y:0,cov:
   acc.fill(0);calib=[];base=null;bad=0;lastOff=null;wasLost=false;laneW=BW/3;alertOn=false;earlyN=0;devPrev=0;okRun=0;crossN=[0,0]}
 function setCalib(p){pts=p;yF=Math.min(p[0][1],p[1][1])|0;yN=Math.max(p[2][1],p[3][1])|0;
   const d=[[BW/3,0],[BW*2/3,0],[BW*2/3,BH],[BW/3,BH]];Hi=homography(d,p);Hf=homography(p,d);buildBevMap();resetState()}
-let triedLast=false,tessA=null;
+let triedLast=false,tessA=null,calApprox=false,approxOk=0;
 function saveCal(p){const s=JSON.stringify(p);localStorage.setItem(calKey,s);localStorage.setItem('pts-last-'+calKey,s)}
-function resetCalib(){mlSkip=0;adAcc.length=0;hoodReset();pts=[];Hi=null;triedLast=false;localStorage.removeItem(calKey);resetState();ah.fill(0);macc.fill(0);aN=0;aFr=0;
+function resetCalib(){pts=[];Hi=null;triedLast=false;calApprox=false;approxOk=0;localStorage.removeItem(calKey);resetState();ah.fill(0);macc.fill(0);aN=0;aFr=0;
   if(auto){$('msg').textContent='معايرة تلقائية: سر على الطريق وخلّ الخطوط ظاهرة…';return}
   $('msg').textContent='اضغط 4 نقاط على خطي مسارك: 1 بعيد-يسار، 2 بعيد-يمين، 3 قريب-يمين، 4 قريب-يسار (فوق الكبوت).'}
 ov.addEventListener('pointerdown',e=>{if(Hi||!running||auto)return;
@@ -61,14 +61,36 @@ ov.addEventListener('pointerdown',e=>{if(Hi||!running||auto)return;
     else{pts=[];$('msg').textContent='الترتيب غلط: النقاط البعيدة لازم تكون أعلى. أعد المحاولة.'}}});
 
 // ---------- كاشف السيارات (COCO-SSD) ----------
-function initModel(){initML();window.Yolo&&Yolo.init();if(modelP||!ST.detect||(window.Yolo&&Yolo.sess))return;modelP=(async()=>{try{
+let detW=null,detWReady=false,detWBusy=false,detWSending=false,detWFail=0,detWTried=false,detWT=0;
+window.detOK=()=>!!(model||detWReady);
+// كشف COCO-SSD في خيط خلفي (detector.js) حتى لا يتجمد الفيديو؛ وإن تعذّر نرجع للخيط الرئيسي
+function initModel(){initML();window.Yolo&&Yolo.init();if(!ST.detect||(window.Yolo&&Yolo.sess))return;
+  if(detW||detWReady||model||modelP)return;
+  if(window.Worker&&!detWTried){detWTried=true;startDetWorker();return}
+  initModelMain()}
+function startDetWorker(){try{detW=new Worker('detector.js')}catch(e){detW=null;initModelMain();return}
+  detW.onmessage=e=>{const m=e.data||{};
+    if(m.type==='ready'){detWReady=true;detWFail=0;$('msg').textContent='كاشف السيارات جاهز.';return}
+    if(m.type==='dets'){detWBusy=false;detMs=.7*detMs+.3*(performance.now()-detWT);nextDet=performance.now()+Math.max(120,2.5*detMs);mergeDets(m.dets||[]);return}
+    if(m.type==='error'){detWBusy=false;if(!detWReady||++detWFail>=3)dropDetWorker('تعذّر كاشف الخلفية')}};
+  detW.onerror=()=>dropDetWorker('تعذّر تشغيل كاشف الخلفية');
+  detW.postMessage({type:'init'})}
+function dropDetWorker(why){const w=detW;detW=null;detWReady=false;detWBusy=false;detWSending=false;if(w){try{w.terminate()}catch(e){}}
+  if(!model&&!modelP&&ST.detect){initModelMain();$('msg').textContent=why+'، نستخدم الخيط الرئيسي.'}}
+function initModelMain(){if(modelP||model)return;modelP=(async()=>{try{
   await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
   await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
   model=await cocoSsd.load({base:'lite_mobilenet_v2'})}catch(e){$('msg').textContent='تعذر تحميل كاشف السيارات (يحتاج نت أول مرة).'}})()}
+
 const iou=(a,b)=>{const x=Math.max(0,Math.min(a[0]+a[2],b[0]+b[2])-Math.max(a[0],b[0])),y=Math.max(0,Math.min(a[1]+a[3],b[1]+b[3])-Math.max(a[1],b[1])),i=x*y;return i/(a[2]*a[3]+b[2]*b[3]-i)};
-function runDet(){if(window.Yolo&&Yolo.active()){Yolo.run();return}if(!model||detBusy||!ST.detect)return;detBusy=true;
-  model.detect(pc,12,.45).then(r=>{r=r.filter(x=>x.score>=.5&&!(window.Assist&&Assist.isOwn(x)));r.forEach(x=>x.t=fn);window.Assist&&Assist.onDet(r);   // نحتفظ بالمربعات القديمة 10 فريمات عشان السيارة السريعة
-    dets=r.concat(dets.filter(o=>fn-o.t<10&&!r.some(n=>n.class==o.class&&iou(n.bbox,o.bbox)>.2)))}).catch(()=>{}).finally(()=>detBusy=false)}
+function mergeDets(r){r=r.filter(x=>x.score>=.5&&!(window.Assist&&Assist.isOwn(x)));r.forEach(x=>x.t=fn);window.Assist&&Assist.onDet(r);   // نحتفظ بالمربعات القديمة 10 فريمات عشان السيارة السريعة
+  dets=r.concat(dets.filter(o=>fn-o.t<10&&!r.some(n=>n.class==o.class&&iou(n.bbox,o.bbox)>.2)))}
+function runDet(){if(window.Yolo&&Yolo.active()){Yolo.run();return}if(!ST.detect||performance.now()<nextDet)return;
+  if(detWBusy&&performance.now()-detWT>4000){detWBusy=false;if(++detWFail>=3)dropDetWorker('كاشف الخلفية بطيء')}
+  if(detWReady&&detW){if(detWBusy||detWSending)return;detWSending=true;detWT=performance.now();
+    createImageBitmap(pc).then(bm=>{detWSending=false;if(!detW){bm.close();return}detWBusy=true;detW.postMessage({type:'frame',bitmap:bm},[bm])}).catch(()=>{detWSending=false});return}
+  if(!model||detBusy)return;detBusy=true;const _t0=performance.now();
+  model.detect(pc,12,.45).then(r=>mergeDets(r)).catch(()=>{}).finally(()=>{detBusy=false;detMs=.7*detMs+.3*(performance.now()-_t0);nextDet=performance.now()+Math.max(120,2.5*detMs)})}
 
 // ---------- موديل مسارات (UFLD v1 عبر ONNX Runtime Web) ----------
 const ml={sess:null,on:false,busy:false,lanes:null,pick:null,t:0,ms:0,si:0,fails:0,err:''},ML_SIZES=[[288,800],[200,800],[320,800],[320,1600]];
@@ -79,52 +101,35 @@ const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open('lane',2);r.onupgrade
 const idbGet=async k=>{const d=await idb();return new Promise(ok=>{const q=d.transaction('m').objectStore('m').get(k);q.onsuccess=()=>ok(q.result)})};
 const idbSet=async(k,v)=>{const d=await idb();return new Promise(ok=>{const t=d.transaction('m','readwrite');t.objectStore('m').put(v,k);t.oncomplete=ok})};
 let mlInit=false,mlLastT=-1;const mlAcc=[];
-function initML(){if(mlInit)return;mlInit=true;(async()=>{   // الموديل: رابط خارجي من config.js (MODEL_URL) أو models/lane.onnx
-  const ext=(window.MAUN_CONFIG&&MAUN_CONFIG.MODEL_URL)||'',url=ext||'models/lane.onnx',tag=localStorage.getItem('ufld-tag');let cached=null;
-  try{cached=await idbGet('ufld')}catch(e){}
-  if(tag!=='manual'){try{let t=ext;   // الرابط الخارجي نفسه هو رقم النسخة: غيّر الرابط = تحديث
-    if(!ext){const h=await fetch(url,{method:'HEAD',cache:'no-cache'});t=h.ok&&(h.headers.get('etag')||h.headers.get('content-length'))}
-    if(t&&(!cached||t!==tag)){$('msg').textContent='جاري تنزيل موديل المسارات (مرة واحدة، الحجم كبير)…';
-      const r=await fetch(url);
-      if(r.ok){const b=await r.arrayBuffer();if(b.byteLength>1e6){try{await idbSet('ufld',b);localStorage.setItem('ufld-tag',t)}catch(e){}return loadML(b)}}
-      $('msg').textContent='تعذر تنزيل الموديل من الرابط (رمز '+r.status+').'}}catch(e){$('msg').textContent='تعذر تنزيل الموديل: '+String(e.message||e).slice(0,60)}}
-  if(cached)loadML(cached);
-  else if(!/تعذر/.test($('msg').textContent))$('msg').textContent='ما فيه موديل مسارات. أستخدم الكشف التقليدي.'})()}
-async function loadML(buf,wasmOnly){try{
-  if(typeof ort==='undefined')await loadScript('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/'+ORT_FILE);
+function initML(){if(mlInit)return;mlInit=true;idbGet('ufld').then(b=>b&&loadML(b)).catch(()=>{})}
+async function createOrt(buf){ort.env.wasm.numThreads=1;try{ort.env.wasm.proxy=true;return await ort.InferenceSession.create(buf,{executionProviders:['wasm']})}catch(e){ort.env.wasm.proxy=false;return await ort.InferenceSession.create(buf,{executionProviders:['wasm']})}}
+async function loadML(buf){try{
+  if(typeof ort==='undefined')await loadScript('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort.min.js');
   ort.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/';ort.env.wasm.numThreads=1;
-  if(window.GPUAdapter&&!GPUAdapter.prototype.requestAdapterInfo)GPUAdapter.prototype.requestAdapterInfo=async function(){return this.info||{}};   // Chrome الحديث أزالها وORT 1.18 يستدعيها
-  ml.sess=null;ml.ep='wasm';ml.buf=buf;
-  if(navigator.gpu&&!wasmOnly){try{ml.sess=await ort.InferenceSession.create(buf,{executionProviders:['webgpu']});ml.ep='webgpu'}catch(e){ml.sess=null;ml.gpuErr=String(e.message||e).slice(0,90)}}   // كرت الشاشة أسرع بكثير
-  if(!ml.sess)ml.sess=await ort.InferenceSession.create(buf,{executionProviders:['wasm']});
-  ml.on=true;ml.fails=0;ml.pick=null;ml.gerr=0;
-  $('msg').textContent='موديل الذكاء جاهز ('+(ml.ep=='webgpu'?'كرت الشاشة':'المعالج')+')'+(ml.ep=='webgpu'?'':(wasmOnly?' — رجعت للمعالج: '+(ml.err||''):!navigator.gpu?' — المتصفح لا يدعم WebGPU':' — فشل كرت الشاشة: '+(ml.gpuErr||'سبب غير معروف')))+'.'}catch(e){ml.sess=null;$('msg').textContent='تعذر تحميل الموديل: '+String(e.message||e).slice(0,80)}}
-function decodeUFLD(d,dims,cr){cr=cr||{y0f:0,shf:1};const n=dims.length,G1=dims[n-3],R=dims[n-2],L=dims[n-1],G=G1-1,cw=799/(G-1),lanes=[];
+  ml.sess=await createOrt(buf);ml.on=true;ml.fails=0;ml.pick=null;
+  $('msg').textContent='موديل الذكاء جاهز.'}catch(e){ml.sess=null;$('msg').textContent='تعذر تحميل الموديل: '+String(e.message||e).slice(0,80)}}
+function decodeUFLD(d,dims){const n=dims.length,G1=dims[n-3],R=dims[n-2],L=dims[n-1],G=G1-1,cw=799/(G-1),lanes=[];
   const anc=R==56?[...Array(56)].map((_,k)=>64+4*k):R==18?[121,131,141,151,161,171,181,191,201,211,221,231,241,251,261,271,281,287]
     :[...Array(R)].map((_,r)=>Math.round(288*(.4+.6*r/(R-1))));
   for(let l=0;l<L;l++){const pts=[];
     for(let r=0;r<R;r++){let mx=-1e9,am=0;for(let g=0;g<G1;g++){const v=d[(g*R+r)*L+l];if(v>mx){mx=v;am=g}}
       if(am==G)continue;let sm=0,e=0;for(let g=0;g<G;g++){const p=Math.exp(d[(g*R+r)*L+l]-mx);sm+=p;e+=p*(g+1)}
-      pts.push([e/sm*cw*PW/800-1,PH*(cr.y0f+cr.shf*anc[r]/288)-1])}
+      pts.push([e/sm*cw*PW/800-1,PH*anc[r]/288-1])}
     lanes.push(pts.length>2?pts:null)}
   return lanes}
-function mlPick(lanes){const cx0=refX();let Lp=null,Rp=null,lx=-1e9,rx=1e9;      // أقرب خطين لمركز الصورة = مسارك
+function mlPick(lanes){let Lp=null,Rp=null,lx=-1e9,rx=1e9;      // أقرب خطين لمركز الصورة = مسارك
   for(const p of lanes){if(!p)continue;const[,a,b]=polyfit(p.map(q=>q[1]),p.map(q=>q[0]),1),x=a*PH*C.NEAR+b;
-    if(x<cx0-8&&x>lx){lx=x;Lp=p}if(x>cx0+8&&x<rx){rx=x;Rp=p}}
+    if(x<PW/2-8&&x>lx){lx=x;Lp=p}if(x>PW/2+8&&x<rx){rx=x;Rp=p}}
   return{L:Lp,R:Rp}}
-async function runML(){if(!ml.sess||!ml.on||ml.busy)return;ml.busy=true;const t0=performance.now();
-  try{const[H,W]=ML_SIZES[ml.si];mc.width=W;mc.height=H;const vw=video.videoWidth,vh=video.videoHeight,cr={y0f:0,shf:1};
-    if(ML_CROP&&vw&&vh){cr.shf=Math.min(1,vw*H/W/vh);const vp=Hi&&pts.length==4?vpOf(pts)[1]/PH:.5;cr.y0f=Math.max(0,Math.min(1-cr.shf,vp-.38*cr.shf))}   // الأفق عند 38% من الشريط كما في بيانات التدريب
-    mctx.drawImage(video,0,cr.y0f*vh,vw,cr.shf*vh,0,0,W,H);
+async function runML(){if(!ml.sess||!ml.on||ml.busy||performance.now()<(ml.next||0))return;ml.busy=true;const t0=performance.now();
+  try{const[H,W]=ML_SIZES[ml.si];mc.width=W;mc.height=H;mctx.drawImage(video,0,0,W,H);
     const px=mctx.getImageData(0,0,W,H).data,n=W*H,f=new Float32Array(3*n);
     for(let i=0;i<n;i++){f[i]=(px[i*4]/255-.485)/.229;f[n+i]=(px[i*4+1]/255-.456)/.224;f[2*n+i]=(px[i*4+2]/255-.406)/.225}
     const out=await ml.sess.run({[ml.sess.inputNames[0]]:new ort.Tensor('float32',f,[1,3,H,W])}),t=out[ml.sess.outputNames[0]];
-    ml.lanes=decodeUFLD(t.data,t.dims,cr);ml.pick=mlPick(ml.lanes);smoothLines();ml.t=performance.now();ml.ms=Math.round(ml.t-t0);ml.fails=0}
-  catch(e){ml.err=String(e.message||e).slice(0,80);
-    if(ml.ep=='webgpu'&&ml.buf&&++ml.gerr>=2){ml.busy=false;ml.on=false;loadML(ml.buf,true);return}
-    ml.si=(ml.si+1)%ML_SIZES.length;
+    ml.lanes=decodeUFLD(t.data,t.dims);ml.pick=mlPick(ml.lanes);ml.t=performance.now();ml.ms=Math.round(ml.t-t0);ml.fails=0}
+  catch(e){ml.err=String(e.message||e).slice(0,80);ml.si=(ml.si+1)%ML_SIZES.length;
     if(++ml.fails>=8){ml.on=false;$('msg').textContent='الموديل ما اشتغل ('+ml.err+'). رجعت للكشف التقليدي.'}}
-  ml.busy=false}
+  ml.next=performance.now()+Math.max(150,2.5*(ml.ms||100));ml.busy=false}
 const mlFresh=()=>ml.sess&&ml.on&&ml.pick&&performance.now()-ml.t<1500;
 function mlLine(i){const p=ml.pick&&(i?ml.pick.R:ml.pick.L);if(!p)return null;const bx=[],by=[];
   for(const[x,y]of p){if(y<yF||y>yN)continue;const[u,v]=apply(Hf,x,y);if(v>=0&&v<=BH&&u>-BW&&u<2*BW){bx.push(u);by.push(v)}}
@@ -132,12 +137,12 @@ function mlLine(i){const p=ml.pick&&(i?ml.pick.R:ml.pick.L);if(!p)return null;co
   if(Math.abs(c[0])>3e-3||Math.abs(c[1])>.9||Math.abs(2*c[0]*BH+c[1])>.9)return null;
   return{c,cov:.5,y:0,ml:true}}
 function mlCalStep(){if(!ml.pick||ml.t===mlLastT)return;mlLastT=ml.t;
-  const fit=p=>nearFit(p);
-  if(ml.pick.L&&ml.pick.R&&((straightOK(ml.pick.L)&&straightOK(ml.pick.R))||++mlSkip>30))mlAcc.push([...fit(ml.pick.L),...fit(ml.pick.R),Math.max(...ml.pick.L.map(q=>q[1]),...ml.pick.R.map(q=>q[1]))]);
-  if(mlAcc.length<8)return;
+  const fit=p=>{const[,a,b]=polyfit(p.map(q=>q[1]),p.map(q=>q[0]),1);return[a,b]};
+  if(ml.pick.L&&ml.pick.R)mlAcc.push([...fit(ml.pick.L),...fit(ml.pick.R),Math.max(...ml.pick.L.map(q=>q[1]),...ml.pick.R.map(q=>q[1]))]);
+  if(mlAcc.length<6)return;
   const med=k=>mlAcc.map(r=>r[k]).sort((p,q)=>p-q)[mlAcc.length>>1];
-  const[aL,bL,aR,bR]=[0,1,2,3].map(med),lw=mlAcc.map(r=>r[4]).sort((p,q)=>p-q),low=lw[lw.length>>2]-PH*.03;mlAcc.length=0;   // حافة قريبة محافظة: ما نثق بنقاط الموديل فوق الكبوت
-  const vpy=(bR-bL)/(aL-aR),yn=Math.min(low,PH*C.NEAR,hoodLimit()),yf=vpy+.5*(yn-vpy),lx=y=>aL*y+bL,rx=y=>aR*y+bR;
+  const[aL,bL,aR,bR,low]=[0,1,2,3,4].map(med);mlAcc.length=0;
+  const vpy=(bR-bL)/(aL-aR),yn=Math.min(low,PH*C.NEAR),yf=vpy+.5*(yn-vpy),lx=y=>aL*y+bL,rx=y=>aR*y+bR;
   const p=[[lx(yf),yf],[rx(yf),yf],[rx(yn),yn],[lx(yn),yn]];
   if(!(aR>aL)||vpy<PH*.15||vpy>yn-30||rx(yn)-lx(yn)<PW*.22||rx(yn)-lx(yn)>PW*.9||p.some(([x,y])=>x<0||x>PW||y<0||y>PH))return;
   saveCal(p);setCalib(p);$('msg').textContent='تمت المعايرة بالذكاء الاصطناعي.'}
@@ -190,8 +195,18 @@ function makeMask(d,relax){
         if(v>=thr||yel)mask[o]=yel?2:1}}}
   for(const b of dets){if(!VEH.has(b.class))continue;const[x,y,w,h]=b.bbox;   // السيارات ما تدخل في الكشف
     for(let yy=Math.max(yF,(y-h*.1)|0);yy<Math.min(yN,(y+h*1.1)|0);yy++)for(let xx=Math.max(0,(x-w*.15)|0);xx<Math.min(PW,(x+w*1.15)|0);xx++)mask[yy*PW+xx]=0}}
-function makeBev(){let cL=0,cR=0;
-  for(let by=0;by<BH;by++){for(let bx=0;bx<BW;bx++){const o=bevMap[by*BW+bx];bev[by*BW+bx]=o<0?0:mask[o]}
+function ridgeBev(){   // خط رفيع أفتح من جانبيه (دهان) وليس حافة ظل
+  for(let i=0;i<BW*BH;i++){const o=bevMap[i];if(o>=0){bevG[i]=gray[o];bevV[i]=1}else bevV[i]=0}
+  for(let y=0;y<BH;y++){const r=y*BW;let s=0,s2=0,n=0;
+    for(let x=8;x<BW-8;x++){const i=r+x;let v=0;
+      if(bevV[i]&&bevV[i-4]&&bevV[i+4]){const g=bevG[i];v=Math.min(g-bevG[i-4],g-bevG[i+4])}
+      if(bevV[i]&&bevV[i-8]&&bevV[i+8]){const g=bevG[i],v2=Math.min(g-bevG[i-8],g-bevG[i+8]);if(v2>v)v=v2}
+      bevRs[i]=v;if(bevV[i]){s+=v;s2+=v*v;n++}}
+    if(n<20){for(let x=0;x<BW;x++)bevRm[r+x]=0;continue}
+    const mu=s/n,sd=Math.sqrt(Math.max(0,s2/n-mu*mu)),th=Math.max(ridgeMin,mu+2.2*sd);
+    for(let x=0;x<BW;x++)bevRm[r+x]=(x>=8&&x<BW-8&&bevRs[r+x]>th)?1:0}}
+function makeBev(){let cL=0,cR=0;ridgeBev();
+  for(let by=0;by<BH;by++){for(let bx=0;bx<BW;bx++){const o=bevMap[by*BW+bx];bev[by*BW+bx]=o<0?0:(mask[o]||bevRm[by*BW+bx])}
     const o=by*BW;let bx=0;
     while(bx<BW){if(!bev[o+bx]){bx++;continue}const s=bx;while(bx<BW&&bev[o+bx])bx++;
       if(bx-s>BW*.12){for(let k=s;k<bx;k++)bev[o+k]=0;((s+bx)/2<BW/2)?cL+=bx-s:cR+=bx-s}}}
@@ -227,7 +242,7 @@ function beep(strong,gap){const t=performance.now();gap=gap||2000;if(!actx||t-la
   [[strong?1500:1000,0],[strong?1000:0,.16]].forEach(([f,d])=>{if(!f)return;const o=actx.createOscillator(),g=actx.createGain();
     o.type='square';o.frequency.value=f;g.gain.value=strong?.9:.35;o.connect(g);g.connect(actx.destination);
     o.start(actx.currentTime+d);o.stop(actx.currentTime+d+.14)});
-  if(strong&&navigator.vibrate)navigator.vibrate([200,80,200]);return true}
+  if(strong&&navigator.vibrate)navigator.vibrate([200,80,200])}
 function speak(t){const n=performance.now();if(!window.speechSynthesis||n-lastSpeak<4000)return;lastSpeak=n;
   try{const u=new SpeechSynthesisUtterance(t);u.lang='ar-SA';u.rate=1.1;speechSynthesis.speak(u)}catch(e){}}
 function logEvt(type){const a=JSON.parse(localStorage.getItem('lanelog')||'[]');
@@ -236,13 +251,13 @@ const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no
 const store=async m=>(await idb()).transaction('e',m).objectStore('e');
 const evdb={async add(e){return req((await store('readwrite')).add(e))},async all(){return req((await store('readonly')).getAll())},
   async put(e){return req((await store('readwrite')).put(e))},
-  async trim(){const ev=(await this.all()).filter(x=>x.kind!='frame');for(const x of ev.slice(0,Math.max(0,ev.length-300)))await req((await store('readwrite')).delete(x.id))}};
+  async trim(){const s=await store('readwrite'),k=await req(s.getAllKeys());for(const x of k.slice(0,Math.max(0,k.length-300)))s.delete(x)}};
 const sc=document.createElement('canvas');sc.width=320;sc.height=180;const sctx=sc.getContext('2d');let ring=[],rc=0;
-const KIND={alert:'تنبيه انحراف',missed:'فاتني تنبيه',badlines:'الخطوط غلط',falsealert:'تنبيه خاطئ'};
+const KIND={alert:'تنبيه انحراف',missed:'فاتني تنبيه',badlines:'الخطوط غلط'};
 async function saveEv(kind,x){try{await evdb.add(Object.assign({t:Date.now(),kind,label:null,src,spd,limit,ml:!!mlFresh(),
   params:{WARN:C.WARN,EARLY:C.EARLY,P:C.P,bias},imgs:ring.slice(-4),sent:false},x||{}));evdb.trim()}catch(e){}}
-async function showLog(){const b=$('log');let a=[];try{a=(await evdb.all()).filter(x=>x.kind!='frame').reverse().slice(0,30)}catch(e){}
-  b.innerHTML=a.length?a.map(e=>`<div class="ev">${e.imgs[e.imgs.length-1]?`<img src="${e.imgs[e.imgs.length-1]}" width="96">`:''}<span>${new Date(e.t).toLocaleString('ar-SA')} — ${KIND[e.kind]||e.kind}${e.label?(e.label=='ok'?' ✓':' ✗'):''}</span>${e.kind=='alert'?`<button data-i="${e.id}" data-l="ok">✓ صح</button><button data-i="${e.id}" data-l="bad">✗ خطأ</button>`:''}</div>`).join(''):'لا توجد أحداث بعد. التنبيهات تنحفظ هنا تلقائياً.'}
+async function showLog(){const b=$('log');let a=[];try{a=(await evdb.all()).reverse().slice(0,30)}catch(e){}
+  b.innerHTML=a.length?a.map(e=>`<div class="ev">${e.imgs[e.imgs.length-1]?`<img src="${e.imgs[e.imgs.length-1]}" width="96">`:''}<span>${new Date(e.t).toLocaleString('ar-SA')} — ${KIND[e.kind]||e.kind}${e.label?(e.label=='ok'?' · صح':' · خطأ'):''}</span>${e.kind=='alert'?`<button data-i="${e.id}" data-l="ok">${IC('check')}<span>صح</span></button><button data-i="${e.id}" data-l="bad">${IC('x')}<span>خطأ</span></button>`:''}</div>`).join(''):'لا توجد أحداث بعد. التنبيهات تنحفظ هنا تلقائياً.'}
 async function learn(id,label){const e=(await evdb.all()).find(x=>x.id==id);if(!e)return;e.label=label;await evdb.put(e);
   if(e.kind=='alert'&&label=='bad'){C.WARN=Math.min(.45,C.WARN*1.12);C.EARLY=Math.min(C.WARN-.05,C.EARLY*1.1);   // تنبيه خاطئ: نخفف الحساسية ونصحّح مركز المسار
     bias=Math.max(-.3,Math.min(.3,bias+.4*((e.dev||0)-bias)))}
@@ -258,7 +273,7 @@ async function sync(){let sb=JSON.parse(localStorage.getItem('sb')||'null');
       const r=await fetch(`${sb.url}/rest/v1/events`,{method:'POST',headers:{...H,'Content-Type':'application/json',Prefer:'return=minimal'},
         body:JSON.stringify({device:dv,t:new Date(e.t).toISOString(),kind:e.kind,label:e.label,dev:e.dev??null,off:e.off??null,params:{...e.params,ml:e.ml,src:e.src,spd:e.spd,limit:e.limit},paths})});
       if(!r.ok)throw new Error('الجدول '+r.status);e.sent=true;await evdb.put(e);n++}
-    $('msg').textContent=`تم رفع ${n} حدث. (الأحداث غير المصنّفة تنتظر تقييمك ✓/✗)`}catch(x){$('msg').textContent='فشل الرفع: '+x.message+' — راجع supabase.sql'}}
+    $('msg').textContent=`تم رفع ${n} حدث. (الأحداث غير المصنّفة تنتظر تقييمك: صح أو خطأ)`}catch(x){$('msg').textContent='فشل الرفع: '+x.message+' — راجع supabase.sql'}}
 // ضبط ذاتي: نجرّب حساسية الأبيض ونبقي اللي يعطي خطوط أثبت (بدون تدخل منك)
 let qN=0,qS=0,qD=0;const tune={best:null,bestP:null,dir:-2};
 function tuneStep(){if(++qN<450)return;const got=qS/qN,sc2=got-.7*qD/qN;qN=qS=qD=0;if(got<.15||got>.97||wasLost)return;   // ما نلعب بالحساسية إذا الوضع ممتاز أو ما فيه خطوط
@@ -271,7 +286,7 @@ function step(){
   if(!ST.lanes)return stepLite();
   fn++;const d=pctx.getImageData(0,0,PW,PH).data;runDet();
   const relax=wasLost?1:0;
-  makeMask(d,relax);const[cLp,cRp]=makeBev();
+  makeMask(d,relax);ridgeMin=relax?6:10;const[cLp,cRp]=makeBev();
   const cars=[cLp>C.CAR,cRp>C.CAR],mid=BW/2;
   for(const i of[0,1]){const s=S[i];s.car=cars[i]?s.car+1:0;const frz=s.car>0&&s.car<=40;
     const r=frz?null:(mlFresh()?mlLine(i):findLine(i?mid:0,i?BW:mid,s.c?xat(s.c,BH):null,relax));
@@ -289,7 +304,6 @@ function step(){
     crossN=[0,0];flash=60;bad=0;alertOn=false;okRun=0;lastOff=null;acc.fill(0);logEvt('تغيير مسار')}
   // فقدان كلي: نوقف ونبدأ من جديد
   const lost=!(A.c||B.c)||Math.min(A.miss,B.miss)>C.HOLD;
-  if(lost){if(!lostT)lostT=performance.now();else if(auto&&performance.now()-lostT>4000){lostT=0;resetCalib();return}}else lostT=0;   // اختفت الخطوط 4 ثوانٍ: نعاير من جديد
   if(lost){if(!wasLost){acc.fill(0);base=null;calib=[];bad=0;lastOff=null}S.forEach(s=>{s.c=null;s.rej=0});wasLost=true}
   else wasLost=false;
   if(A.seen&&B.seen){const w=B.c?xat(B.c,BH)-xat(A.c,BH):0;if(w>BW*.2&&w<BW*.5)laneW=.95*laneW+.05*w}
@@ -297,6 +311,7 @@ function step(){
   if(xl!=null&&xr==null)xr=xl+laneW;if(xr!=null&&xl==null)xl=xr-laneW;
   let text=lost?'فقدت الخطوط — أعيد البحث':'',alert=false,off=null;
   if(!lost&&xl!=null){off=((xl+xr)/2-BW/2)/(xr-xl);const both=A.seen&&B.seen;
+    if(both&&calApprox&&++approxOk>=40){calApprox=false;$('msg').textContent='تم تأكيد المعايرة من الخطين المرئيين.'}
     if(both){if(lastOff!=null&&fn-lastBoth<=10&&Math.abs(off-lastOff)>.5){flash=45;bad=0;logEvt('تغيير مسار')}
       lastOff=off;lastBoth=fn}
     text=both?'تمام':(A.seen||B.seen)?'خط واحد':'من الذاكرة'}
@@ -306,10 +321,10 @@ function step(){
     else{const dev=off-base-bias,vel=dev-devPrev,a=Math.abs(dev),dir=dev<0?'اليمين':'اليسار';devPrev=dev;
       $('gmark').style.left=(50-Math.max(-1,Math.min(1,dev/.5))*45)+'%';
       if(a>C.WARN*SENSF()&&flash<=0){bad++;okRun=0}else{bad=0;okRun++}
-      if(!alertOn&&performance.now()>muteUntil&&bad>=C.WARNF&&clarity>=.4){alertOn=true;alertBeeps=0;logEvt('انحراف نحو '+dir);saveEv('alert',{dev:off-base,off});speak('انتبه، انحراف نحو '+dir)}
+      if(!alertOn&&bad>=C.WARNF&&clarity>=.4&&!calApprox){alertOn=true;logEvt('انحراف نحو '+dir);saveEv('alert',{dev:off-base,off});speak('انتبه، انحراف نحو '+dir)}
       if(alertOn&&okRun>=8)alertOn=false;
-      if(alertOn){alert=true;text='⚠ انحراف نحو '+dir+'!';if(alertBeeps<2&&beep(1,650))alertBeeps++}
-      else if(a>C.EARLY*SENSF()&&vel*dev>0){if(++earlyN>=4){text='اقتربت من خط '+dir;if(performance.now()>muteUntil)beep(0,1500)}}else earlyN=0}}
+      if(alertOn){alert=true;text='انحراف نحو '+dir+'!';beep(1,650)}
+      else if(a>C.EARLY*SENSF()&&vel*dev>0){if(++earlyN>=4){text='اقتربت من خط '+dir;beep(0,1500)}}else earlyN=0}}
   else{bad=0;alertOn=false}
   if(flash>0&&!alert){flash--;if(off!=null)text='تغيير مسار'}
   // سيارة داخل مساري؟
@@ -326,16 +341,16 @@ function step(){
   const nm=s=>!s.c?'—':(s.y>.5?'أصفر':'أبيض')+(s.cov>.8?' متصل':' متقطع');
   emerg=!!(B.c&&B.cov>.85&&B.y<=.5&&!B.ml&&!lost);
   const sg=ST.signs&&dets.find(v=>v.class=='stop sign'),tl=ST.signs&&dets.find(v=>v.class=='traffic light');
-  const chips=mlFresh()?[]:[`يسار: ${nm(A)}`,`يمين: ${nm(B)}`];if(emerg)chips.push('🟠 خط طوارئ');if(sg)chips.push('🛑 وقوف');if(tl)chips.push('🚦 إشارة');if(over)chips.push('⚠ تجاوز السرعة');
-  {const h=chips.map(c=>`<span>${c}</span>`).join('');if(h!==_chipsH){_chipsH=h;$('chips').innerHTML=h}}
+  const chips=mlFresh()?[TAG('ai','ذكاء '+ml.ms+' م.ث')]:[TAG('lanes','يسار: '+nm(A)),TAG('lanes','يمين: '+nm(B))];if(emerg)chips.push(TAG('alert','خط طوارئ','warn'));if(sg)chips.push(TAG('stop','وقوف','bad'));if(tl)chips.push(TAG('signal','إشارة'));if(over)chips.push(TAG('speed','تجاوز السرعة','bad'));
+  {const h=chips.join('');if(h!==_chipsH){_chipsH=h;$('chips').innerHTML=h}}
   window.UI&&UI.speed(spdOK()?spd:null,limit,!!over);
   setStatus(text+(vw?'  '+vw:''),alert||vw.includes('جداً'));
   window.Assist&&Assist.update();draw(alert,!!vw);
 }
+const LA={a:0};
 function draw(alert,warn){
   octx.clearRect(0,0,OW,OH);const A=S[0],B=S[1];
-  const mlOK=ST.showLanes&&mlFresh()&&drawML(alert,warn);
-  if(!mlOK&&(A.c||B.c)&&ST.showLanes){const ys=[...Array(24)].map((_,i)=>i*BH/23);
+  LA.a=(A.c||B.c)&&ST.showLanes?Math.min(1,LA.a+.1):Math.max(0,LA.a-.25);if(LA.a>.01&&(A.c||B.c)&&ST.showLanes){octx.globalAlpha=LA.a;const ys=[...Array(24)].map((_,i)=>i*BH/23);
     const lxf=y=>A.c?xat(A.c,y):xat(B.c,y)-laneW,rxf=y=>B.c?xat(B.c,y):xat(A.c,y)+laneW;
     const P=(x,y)=>{const[a,b]=apply(Hi,x,y);return[a*K,b*K]};
     const rgb=alert?'239,91,91':warn?'245,184,75':'62,207,142';
@@ -349,87 +364,29 @@ function draw(alert,warn){
     [[A,lxf],[B,rxf]].forEach(([s,f],i)=>{if(!s.c)return;   // ما نرسم خط وهمي
       octx.beginPath();ys.forEach((y,j)=>{const[a,b]=P(f(y),y);j?octx.lineTo(a,b):octx.moveTo(a,b)});
       const col=(emerg&&i==1)?'#fb923c':s.y>.5?'#facc15':'#f8fafc';
-      octx.save();octx.setLineDash(s.c&&(s.cov>.8||s.ml)?[]:[26,16]);octx.globalAlpha=s.c?(s.miss?.6:1):.4;
-      octx.shadowColor=col;octx.shadowBlur=14;octx.strokeStyle=col;octx.lineWidth=6;octx.stroke();octx.restore()})}
+      octx.save();octx.setLineDash(s.c&&(s.cov>.8||s.ml)?[]:[26,16]);octx.globalAlpha=LA.a*(s.c?(s.miss?.6:1):.4);
+      octx.globalAlpha*=.25;octx.strokeStyle=col;octx.lineWidth=15;octx.stroke();octx.globalAlpha=Math.min(1,octx.globalAlpha*4);octx.lineWidth=5;octx.stroke();octx.restore()})}
   window.Assist&&Assist.draw(octx,K);
-  if(alert){octx.strokeStyle='rgba(239,91,91,.5)';octx.lineWidth=6;octx.strokeRect(3,3,OW-6,OH-6)}
+  octx.globalAlpha=1;if(alert){octx.strokeStyle='rgba(239,91,91,.5)';octx.lineWidth=6;octx.strokeRect(3,3,OW-6,OH-6)}
   if(showBev){const im=bctx.createImageData(BW,BH);
     for(let i=0;i<bin.length;i++){const v=bin[i]?255:0;im.data.set([v,v,v,255],i*4)}bctx.putImageData(im,0,0)}
 }
 function idle(){octx.clearRect(0,0,OW,OH);octx.fillStyle='#fde047';octx.strokeStyle='#22c55e';octx.lineWidth=3;
   octx.beginPath();pts.forEach(([x,y],i)=>{i?octx.lineTo(x*K,y*K):octx.moveTo(x*K,y*K)});octx.stroke();
   pts.forEach(([x,y])=>{octx.beginPath();octx.arc(x*K,y*K,8,0,7);octx.fill()})}
+let govFps=0,loopEMA=0,govT=0;
+function governor(now){if(now-govT<1000)return;govT=now;const T=ST.procFps,cur=govFps||T;
+  if(loopEMA>22&&cur>10)govFps=Math.max(10,cur-5);     // الجهاز لا يلحق بالهدف: نخفّض التحليل تدريجياً
+  else if(govFps&&loopEMA<12)govFps=Math.min(T,govFps+5); // رجع الهدوء: نرجع للهدف تدريجياً
+  if(govFps>=T)govFps=0}
 function loop(){requestAnimationFrame(loop);
   if(!running||video.readyState<2)return;
-  const _n=performance.now();if(_n-lastProc<1000/ST.procFps-3)return;lastProc=_n;fpsN++;if(_n-fpsT>1000){fpsV=fpsN;fpsN=0;fpsT=_n;window.UI&&UI.tick()}
+  const _n=performance.now();if(_n-lastProc<1000/(govFps||ST.procFps)-3)return;if(src==='file'&&!video.paused&&video.currentTime===lastCT)return;lastCT=video.currentTime;lastProc=_n;fpsN++;if(_n-fpsT>1000){fpsV=fpsN;fpsN=0;fpsT=_n;window.UI&&UI.tick()}
   pctx.drawImage(video,0,0,PW,PH);runML();
-  if(++rc%15==0){sctx.drawImage(video,0,0,320,180);ring.push(sc.toDataURL('image/jpeg',.6));if(ring.length>8)ring.shift()}
-  if(Hi){step();if(auto&&!alertOn)adaptStep()}
-  else if(auto){octx.clearRect(0,0,OW,OH);setStatus('معايرة تلقائية '+Math.min(99,Math.round(aN/14*100))+'%',false);hoodStep();(ml.sess&&ml.on)?mlCalStep():autoStep()}
+  if(++rc%30==0){sctx.drawImage(video,0,0,320,180);ring.push(sc.toDataURL('image/jpeg',.6));if(ring.length>8)ring.shift()}
+  if(Hi){const _s=performance.now();step();loopEMA=.9*loopEMA+.1*(performance.now()-_s);governor(_s)}
+  else if(auto){octx.clearRect(0,0,OW,OH);setStatus('معايرة تلقائية '+Math.min(99,Math.round(aN/14*100))+'%',false);(ml.sess&&ml.on)?mlCalStep():autoStep()}
   else{idle();setStatus('عايِر المسار (4 نقاط)',false)}}
-
-// ---------- V1.1: معايرة متكيّفة + رسم خطوط من الموديل ----------
-const ML_CROP=true;   // يقص شريط بنسبة 2.78:1 (نسبة تدريب CULane) بدل ضغط الصورة كلها. غيّرها false للرجوع للطريقة القديمة
-let mlSkip=0,adLast=0,adT=0;const adAcc=[],SM={L:null,R:null};
-function nearFit(p){const q=[...p].sort((u,v)=>v[1]-u[1]),s=q.slice(0,Math.max(5,Math.round(q.length*.7))),[,a,b]=polyfit(s.map(r=>r[1]),s.map(r=>r[0]),1);return[a,b]}
-function straightOK(p){const[a,b]=nearFit(p);let e=0;for(const[x,y]of p)e+=Math.abs(x-(a*y+b));return e/p.length<PW*.012}   // نعاير على مقاطع مستقيمة فقط
-function vpOf(p){const aL=(p[0][0]-p[3][0])/(p[0][1]-p[3][1]),bL=p[3][0]-aL*p[3][1],aR=(p[1][0]-p[2][0])/(p[1][1]-p[2][1]),bR=p[2][0]-aR*p[2][1];
-  if(Math.abs(aL-aR)<1e-6)return[PW/2,PH*.5];const y=(bR-bL)/(aL-aR);return[aL*y+bL,y]}   // نقطة التلاشي من شبه المنحرف
-function refX(){if(!Hi||pts.length!=4)return PW/2;   // محور السيارة في الصورة (يدعم كاميرا غير متمركزة)
-  const mt=[(pts[0][0]+pts[1][0])/2,(pts[0][1]+pts[1][1])/2],mb=[(pts[2][0]+pts[3][0])/2,(pts[2][1]+pts[3][1])/2];
-  if(Math.abs(mb[1]-mt[1])<1)return PW/2;return mb[0]+(mt[0]-mb[0])*(PH*C.NEAR-mb[1])/(mt[1]-mb[1])}
-function adaptStep(){   // يتكيف مع ميل الكاميرا وعرض المسار فقط، ولا يلمس الموقع الجانبي حتى لا يخفي انحرافك
-  if(!mlFresh()||!ml.pick.L||!ml.pick.R||ml.t===adLast||pts.length!=4)return;adLast=ml.t;
-  if(!(straightOK(ml.pick.L)&&straightOK(ml.pick.R)))return;
-  const[aL,bL]=nearFit(ml.pick.L),[aR,bR]=nearFit(ml.pick.R),yn=pts[2][1],vy=(bR-bL)/(aL-aR),w=(aR*yn+bR)-(aL*yn+bL);
-  if(!(aR>aL)||vy<PH*.1||vy>yn-30||w<PW*.15||w>PW*.95)return;
-  adAcc.push([vy,w]);if(adAcc.length>40)adAcc.shift();
-  const now=performance.now();if(adAcc.length<24||now-adT<15000)return;
-  const med=k=>adAcc.map(r=>r[k]).sort((p,q)=>p-q)[adAcc.length>>1],vyM=med(0),wM=med(1),[vx,vy0]=vpOf(pts),w0=pts[2][0]-pts[3][0];
-  adT=now;if(Math.abs(vyM-vy0)<PH*.035&&Math.abs(wM-w0)/w0<.12)return;
-  const vyN=.5*vy0+.5*vyM,wN=.5*w0+.5*wM,cx=(pts[2][0]+pts[3][0])/2,xl=cx-wN/2,xr=cx+wN/2,yf=vyN+.5*(yn-vyN);
-  if(vyN>yn-30)return;
-  const lx=y=>xl+(y-yn)*(vx-xl)/(vyN-yn),rx=y=>xr+(y-yn)*(vx-xr)/(vyN-yn),p=[[lx(yf),yf],[rx(yf),yf],[xr,yn],[xl,yn]];
-  if(p.some(([x,y])=>x<0||x>PW||y<0||y>PH))return;
-  adAcc.length=0;saveCal(p);setCalib(p);$('msg').textContent='عدّلت المعايرة تلقائياً.'}
-function smoothLines(){for(const k of['L','R']){const p=ml.pick&&ml.pick[k],o=SM[k];
-  if(!p||p.length<4){if(o&&performance.now()-o.t>1200)SM[k]=null;continue}
-  const ys=p.map(q=>q[1]),xs=p.map(q=>q[0]),c=polyfit(ys,xs,p.length>=7?2:1),y0=Math.min(...ys),y1=Math.max(...ys),t=performance.now();
-  SM[k]=o?{c:c.map((v,i)=>.5*o.c[i]+.5*v),y0:.5*o.y0+.5*y0,y1:.5*o.y1+.5*y1,t}:{c,y0,y1,t}}}
-function drawML(alert,warn){const L=SM.L,R=SM.R;if(!L&&!R)return false;
-  const yb=Math.min(PH-2,(yN||PH)+PH*.03),ev=(s,y)=>{const[a,b,c]=s.c;if(y<=s.y1)return a*y*y+b*y+c;const x1=a*s.y1*s.y1+b*s.y1+c;return x1+(2*a*s.y1+b)*(y-s.y1)};
-  if(yb-(L&&R?Math.max(L.y0,R.y0):(L||R).y0)<20)return false;
-  const n=20,col=i=>(emerg&&i==1)?'#fb923c':S[i].y>.5?'#facc15':'#f8fafc',rgb=alert?'239,91,91':warn?'245,184,75':'62,207,142';
-  if(L&&R){const yt=Math.max(L.y0,R.y0),ys=[...Array(n)].map((_,i)=>yt+(yb-yt)*i/(n-1)),g=octx.createLinearGradient(0,yb*K,0,yt*K);
-    g.addColorStop(0,`rgba(${rgb},.45)`);g.addColorStop(1,`rgba(${rgb},0)`);
-    octx.beginPath();ys.forEach((y,i)=>{const x=ev(L,y)*K;i?octx.lineTo(x,y*K):octx.moveTo(x,y*K)});
-    for(let i=n-1;i>=0;i--)octx.lineTo(ev(R,ys[i])*K,ys[i]*K);
-    octx.closePath();octx.fillStyle=g;octx.fill();
-    for(const t of[.3,.5,.7,.88]){const y=yt+(yb-yt)*t,xl=ev(L,y),xr=ev(R,y),m=(xl+xr)/2,w=(xr-xl)*.15,h=w*.5;
-      octx.beginPath();octx.moveTo((m-w)*K,(y+h)*K);octx.lineTo(m*K,y*K);octx.lineTo((m+w)*K,(y+h)*K);
-      octx.strokeStyle=`rgba(255,255,255,${.25+.5*t})`;octx.lineWidth=2+5*t;octx.lineCap='round';octx.lineJoin='round';octx.stroke()}}
-  [L,R].forEach((s,i)=>{if(!s)return;const age=performance.now()-s.t,c=col(i),yt=s.y0;
-    octx.save();octx.shadowColor=c;octx.shadowBlur=12;octx.strokeStyle=c;octx.lineCap='round';
-    for(let j=0;j<n-1;j++){const ya=yt+(yb-yt)*j/(n-1),yc=yt+(yb-yt)*(j+1)/(n-1),t=j/(n-1);
-      octx.globalAlpha=(.3+.7*t)*(age>600?Math.max(.25,1-(age-600)/900):1);octx.lineWidth=2+5*t;
-      octx.beginPath();octx.moveTo(ev(s,ya)*K,ya*K);octx.lineTo(ev(s,yc)*K,yc*K);octx.stroke()}octx.restore()});
-  return true}
-
-// ---------- كشف الكبوت: الصفوف السفلية الثابتة بين الفريمات (الكبوت ثابت والطريق يتحرك) ----------
-const HY0=Math.round(PH*.5),hm=new Float32Array(PH);let hn=0,hg=null,hk=0,hoodY=null;
-function hoodReset(){hm.fill(0);hn=0;hg=null;hk=0;hoodY=null}
-function hoodStep(){if(++hk%4)return;
-  const n=PH-HY0,d=pctx.getImageData(0,HY0,PW,n).data,g=new Uint8Array(PW*n);
-  for(let i=0;i<g.length;i++){const j=i*4;g[i]=(d[j]*77+d[j+1]*150+d[j+2]*29)>>8}
-  if(hg){for(let y=0;y<n;y++){let s=0;for(let x=0;x<PW;x+=3)s+=Math.abs(g[y*PW+x]-hg[y*PW+x]);hm[HY0+y]+=s/(PW/3)}hn++}
-  hg=g;if(hn>=12&&hoodY==null&&hn%4==0)hoodEst()}
-function hoodEst(){const m=[];for(let y=0;y<PH;y++)m[y]=hm[y]/hn;
-  const sm=y=>{let s=0,c=0;for(let k=-2;k<=2;k++)if(m[y+k]!=null){s+=m[y+k];c++}return s/c};
-  const ref=[];for(let y=Math.round(PH*.58);y<=Math.round(PH*.66);y++)ref.push(sm(y));ref.sort((a,b)=>a-b);const R=ref[ref.length>>1];
-  if(!(R>1.5))return;   // حركة غير كافية للحكم (واقف أو طريق ملساء): نكمل الجمع
-  let y=PH-1;while(y>HY0&&sm(y)<.35*R)y--;
-  hoodY=(PH-1-y>=Math.round(PH*.03))?y+1:PH}   // PH = ما فيه كبوت
-const hoodLimit=()=>hoodY>0&&hoodY<PH?hoodY-Math.round(PH*.02):PH;
 
 // ---------- معايرة تلقائية: نجمع تصويت خطوط (Hough) ونأخذ أقرب خطين لمركز الصورة ----------
 const AY0=Math.round(PH*.52),AY1=Math.round(PH*.88),AB0=Math.round(PW*.2),AB1=Math.round(PW*.8),AS=6,AX0=-Math.round(PW*.3),
@@ -465,17 +422,17 @@ function finishAuto(){let mL=0,mR=0,bl=null,br=null;
   const sup=new Float32Array(PH);   // أين تنتهي الخطوط من تحت؟ (الكبوت)
   for(let y=AY0;y<AY1;y++){let c=0;for(const x0 of[lx(y),rx(y)])for(let x=Math.round(x0)-3;x<=Math.round(x0)+3;x++)if(x>=0&&x<PW&&macc[y*PW+x]>2)c++;sup[y]=c}
   let yn=AY0+10;for(let y=AY1-1;y>AY0+10;y--){let t=0;for(let k=0;k<6;k++)t+=sup[y-k];if(t>=4){yn=y-4;break}}
-  yn=Math.min(yn,hoodLimit());let yf=Math.round(vpy+.5*(yn-vpy));if(yn-yf<25)yf=yn-25;if(yf<=vpy+8)return fail();
+  yn=Math.min(AY1,Math.max(yn,Math.round(PH*.66)));if(yn-vpy<50)return fail();
+  let yf=Math.round(vpy+.5*(yn-vpy));if(yn-yf<25)yf=yn-25;if(yf<=vpy+8)return fail();
   const p=[[lx(yf),yf],[rx(yf),yf],[rx(yn),yn],[lx(yn),yn]];
   if(p.some(([x,y])=>x<0||x>PW||y<0||y>PH))return fail();
-  saveCal(p);setCalib(p);$('msg').textContent=approx?'تمت المعايرة تلقائياً (تقريبية). للدقة الأعلى استخدم المعايرة اليدوية.':'تمت المعايرة تلقائياً.'}
+  calApprox=approx;saveCal(p);setCalib(p);approxOk=0;$('msg').textContent=approx?'تمت المعايرة تلقائياً (تقريبية). للدقة الأعلى استخدم المعايرة اليدوية.':'تمت المعايرة تلقائياً.'}
 
 // ---------- مصادر الفيديو ----------
 function stopSrc(){video.pause();const s=video.srcObject;if(s)s.getTracks().forEach(t=>t.stop());
   video.srcObject=null;video.removeAttribute('src');dets=[];limit=null;
   if(gpsId!=null){navigator.geolocation.clearWatch(gpsId);gpsId=null;spd=null}}
-function loadCal(){if(auto){resetCalib();return false}   // دائماً معايرة تلقائية عند البدء
-  const saved=localStorage.getItem(calKey);
+function loadCal(){const saved=localStorage.getItem(calKey);
   if(saved){setCalib(JSON.parse(saved));$('msg').textContent='المعايرة محفوظة.';return true}resetCalib();return false}
 $('start').onclick=async()=>{
   try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();stopSrc();src='cam';calKey='pts-cam-'+Cars.activeId();
@@ -498,59 +455,17 @@ $('cam').onclick=$('start').onclick;
 document.addEventListener('click',e=>{const b=e.target.closest('#log button[data-i]');if(b)learn(+b.dataset.i,b.dataset.l)});
 $('fn').onclick=()=>{C.WARN=Math.max(.12,C.WARN*.9);C.EARLY=Math.min(C.WARN-.04,Math.max(.08,C.EARLY*.92));saveCfg();saveEv('missed');
   $('msg').textContent=`سجّلت إنه فاتك تنبيه. زدت الحساسية (${C.WARN.toFixed(2)}).`};
-$('bl').onclick=reportLines;
+$('bl').onclick=()=>{saveEv('badlines');if(running){auto=true;resetCalib();$('msg').textContent='سجّلت إن الخطوط غلط، وأعدت المعايرة.'}};
 $('sync').onclick=sync;
 $('mlf').onclick=()=>$('mlfile').click();
 $('mlfile').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('msg').textContent='جاري قراءة الموديل…';
-  const b=await f.arrayBuffer();try{await idbSet('ufld',b);localStorage.setItem('ufld-tag','manual')}catch(x){}loadML(b)};
+  const b=await f.arrayBuffer();try{await idbSet('ufld',b)}catch(x){}loadML(b)};
 $('mlu').onclick=async()=>{const u=prompt('رابط ملف ONNX (UFLD v1)');if(!u)return;
-  try{$('msg').textContent='جاري تنزيل الموديل…';const b=await(await fetch(u)).arrayBuffer();try{await idbSet('ufld',b);localStorage.setItem('ufld-tag','manual')}catch(x){}loadML(b)}
+  try{$('msg').textContent='جاري تنزيل الموديل…';const b=await(await fetch(u)).arrayBuffer();try{await idbSet('ufld',b)}catch(x){}loadML(b)}
   catch(x){$('msg').textContent='فشل التنزيل: '+x.message}};
 $('mlt').onclick=()=>{ml.on=!ml.on&&!!ml.sess;$('msg').textContent=ml.on?'الذكاء مفعّل.':'الذكاء متوقف، الكشف التقليدي شغال.'};
 $('logb').onclick=()=>{const b=$('log');b.style.display=b.style.display=='block'?'none':'block';showLog()};
 $('dbg').onclick=()=>{showBev=!showBev;bevC.style.display=showBev?'block':'none'};
-
-// ---------- جمع بيانات التدريب (لقطات كاملة + توقع الموديل كتسمية أولية) ----------
-const Train={timer:null,MAX:600,
-  async count(){try{return(await evdb.all()).filter(x=>x.kind=='frame').length}catch(e){return 0}},
-  async capture(label,quiet){
-    if(!running||video.readyState<2||!video.videoWidth){if(!quiet)$('msg').textContent='شغّل الكاميرا أو الفيديو أولاً.';return false}
-    if(await this.count()>=this.MAX){this.stop();$('msg').textContent='وصلت الحد ('+this.MAX+' لقطة). صدّرها ثم احذفها.';return false}
-    const w=Math.min(1280,video.videoWidth),h=Math.round(w*video.videoHeight/video.videoWidth),c=document.createElement('canvas');
-    c.width=w;c.height=h;c.getContext('2d').drawImage(video,0,0,w,h);
-    const nl=l=>l&&l.map(([x,y])=>[+(x/PW).toFixed(4),+(y/PH).toFixed(4)]);   // إحداثيات نسبية 0..1
-    try{await evdb.add({t:Date.now(),kind:'frame',label:label||null,src,spd,limit,ml:!!mlFresh(),w,h,imgs:[],sent:true,
-      img:c.toDataURL('image/jpeg',.85),prelabel:mlFresh()&&ml.lanes?ml.lanes.map(nl):null,
-      classic:S.map(s=>s.c?s.c.map(v=>+v.toFixed(6)):null),calib:pts});
-      if(!quiet)$('msg').textContent='حفظت لقطة تدريب ('+await this.count()+')';return true}
-    catch(e){$('msg').textContent='تعذر الحفظ: '+String(e.message||e).slice(0,60);return false}},
-  start(){if(this.timer)return;this.timer=setInterval(()=>this.capture('auto',true),4000);$('msg').textContent='تسجيل تلقائي: لقطة كل 4 ثوانٍ.'},
-  stop(){clearInterval(this.timer);this.timer=null},
-  toggle(){if(this.timer){this.stop();$('msg').textContent='توقف التسجيل التلقائي.'}else this.start()},
-  async export(){
-    const fr=(await evdb.all()).filter(x=>x.kind=='frame');if(!fr.length){$('msg').textContent='ما فيه لقطات. فعّل التسجيل التلقائي أو التقط لقطات.';return}
-    try{if(!window.JSZip)await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
-      const z=new JSZip(),meta=[];
-      for(let i=0;i<fr.length;i++){const f=fr[i],n=String(i).padStart(5,'0')+'.jpg';
-        z.file('images/'+n,f.img.split(',')[1],{base64:true});
-        meta.push({file:n,t:f.t,label:f.label,w:f.w,h:f.h,spd:f.spd,prelabel:f.prelabel,classic:f.classic,calib:f.calib})}
-      z.file('labels.json',JSON.stringify(meta));
-      const b=await z.generateAsync({type:'blob'}),a=document.createElement('a');
-      a.href=URL.createObjectURL(b);a.download='maun-train-'+Date.now()+'.zip';a.click();
-      $('msg').textContent='صدّرت '+fr.length+' لقطة.'}
-    catch(e){$('msg').textContent='فشل التصدير: '+String(e.message||e).slice(0,60)}},
-  async clear(){if(!confirm('حذف كل لقطات التدريب من الجهاز؟'))return;
-    const fr=(await evdb.all()).filter(x=>x.kind=='frame');for(const x of fr)await req((await store('readwrite')).delete(x.id));$('msg').textContent='حُذفت اللقطات.'}};
-window.Train=Train;
-// ---------- أزرار الإبلاغ ----------
-function reportLines(){saveEv('badlines');Train.capture('bad',true);$('msg').textContent='سجّلت أن الخطوط خاطئة. أعيد المعايرة.';
-  if(running){auto=true;resetCalib();if(src=='file')video.play()}}
-function reportAlert(){alertOn=false;bad=0;okRun=0;earlyN=0;muteUntil=performance.now()+20000;saveEv('falsealert',{dev:devPrev});
-  C.WARN=Math.min(.45,C.WARN*1.08);saveCfg();$('msg').textContent='سجّلت أن التنبيه خاطئ. سكتّ التنبيهات 20 ثانية.'}
-$('rep').onclick=e=>{e.stopPropagation();$('repmenu').classList.toggle('on')};
-document.addEventListener('click',e=>{if(!e.target.closest('#repmenu,#rep'))$('repmenu').classList.remove('on')});
-$('repL').onclick=()=>{$('repmenu').classList.remove('on');reportLines()};
-$('repA').onclick=()=>{$('repmenu').classList.remove('on');reportAlert()};
 bevC.style.display='none';
 loop();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
