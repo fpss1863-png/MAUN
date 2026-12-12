@@ -43,7 +43,11 @@ const IP={
  link:'<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
  fullscreen:'<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
  sliders:'<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
- chart:'<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>'
+ chart:'<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>',
+ moon:'<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+ sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+ circ:'<circle cx="12" cy="12" r="8"/>',
+ palette:'<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7" r="1"/>'
 };
 const IC=(n,f)=>`<svg class="ic${f?' f':''}" viewBox="0 0 24 24" aria-hidden="true">${IP[n]||''}</svg>`;
 const TAG=(i,t,k)=>`<span class="tg${k?' '+k:''}">${IC(i)}<span>${t}</span></span>`;
@@ -63,6 +67,11 @@ const ST=Object.assign({},DEF);
 Object.defineProperty(ST,'detect',{get(){return !!(this.cars||this.signs)}});
 window.setAR=r=>{UI.ar=r;const w=$('camwrap');w.style.aspectRatio=String(r);w.style.width=ST.fit==='contain'?`min(100vw,calc(100dvh*${r}))`:`max(100vw,calc(100dvh*${r}))`};
 window.SENSF=()=>({low:1.25,mid:1,high:.8}[ST.sens]||1);
+// ============ المظهر: سمة + لون مميّز + حجم نص (عام، لا يتغير بتغير السيارة) ============
+const LOOK=Object.assign({theme:'dark',accent:'silver',hs:1,dim:1},(()=>{try{return JSON.parse(localStorage.getItem('maun_look')||'{}')}catch(e){return{}}})());
+const saveLook=()=>{try{localStorage.setItem('maun_look',JSON.stringify(LOOK))}catch(e){}};
+function applyLook(){const r=document.documentElement;r.dataset.theme=LOOK.theme;r.dataset.accent=LOOK.accent;r.style.setProperty('--hs',String(LOOK.hs));
+  const m=document.querySelector('meta[name=theme-color]');if(m)m.content={dark:'#050506',amoled:'#000000',light:'#eceff3'}[LOOK.theme]||'#000000'}
 const loadST=id=>{let o={};try{o=JSON.parse(localStorage.getItem('maun_set_'+(id||'default'))||'{}')}catch(e){}Object.assign(ST,DEF,o);if(/pip |yolo |export /i.test(ST.yoloNames||''))ST.yoloNames=''};
 const saveST=()=>{try{localStorage.setItem('maun_set_'+Cars.activeId(),JSON.stringify(ST))}catch(e){}};
 
@@ -92,7 +101,7 @@ document.addEventListener('pointerdown',()=>Snd.unlock());
 function toast(text,level,side){if(!ST.visual||!text)return;UI.flash(text,level,level==='danger'?3200:2600);
   if(side){const e=$(side==='L'?'edgeL':'edgeR');e.classList.add('on');setTimeout(()=>e.classList.remove('on'),1600)}}
 const Alert={last:{},log:[],fire(key,level,text,o={}){const now=performance.now(),cd=o.cd||COOL[level];
-  if(now-(this.last[key]||-1e9)<cd)return false;this.last[key]=now;this.log.push({key,level,text,t:Date.now()});if(this.log.length>50)this.log.shift();
+  if(now-(this.last[key]||-1e9)<cd)return false;this.last[key]=now;if(window.UI)UI.touch();this.log.push({key,level,text,t:Date.now()});if(this.log.length>50)this.log.shift();
   toast(text,level,o.side);Snd.play(level,key,o.say||text,true);return true}};
 
 // ============ الرادارات (قائمة يوفرها المستخدم — لا توجد قاعدة بيانات مدمجة) ============
@@ -189,7 +198,7 @@ let flashP=null,_paint='',_raw=['جاهز',false];
 function paint(){const now=performance.now();let txt,cls;
   if(flashP&&now<flashP.until){txt=flashP.text;cls=flashP.level==='danger'?'alert':flashP.level==='warn'?'warn':'ok'}
   else{flashP=null;const[t,a]=_raw,m=FORMAL.find(x=>x[0].test(t));txt=m?m[1]:t;cls=m?m[2]:(a?'alert':'ok');if(m&&m[1]==='قراءة واضحة'&&clarity<.55){txt='قراءة غير واضحة';cls='idle'}}
-  const k=txt+'|'+cls;if(k===_paint)return;_paint=k;$('status').textContent=txt;$('pill').className='pill '+cls}
+  if((cls==='alert'||cls==='warn')&&window.UI)UI.touch();const k=txt+'|'+cls;if(k===_paint)return;_paint=k;$('status').textContent=txt;$('pill').className='pill '+cls}
 window.setStatus=(t,a)=>{_raw=[t,a];paint()};
 window.Radar=Radar;
 
@@ -275,10 +284,16 @@ const UI={_k:'',ar:16/9,
     $('limit').classList.toggle('unk',!lim);$('gaugeBox').classList.toggle('over',!!over);
     if(v==null){if(SPD.shown!=='--'){SPD.tgt=null;SPD.cur=0;SPD.shown='--';$('spd').textContent='--';$('ring-fg').style.strokeDashoffset='339.3'}return}
     if(SPD.tgt==null)SPD.cur=v;SPD.tgt=v;if(!SPD.raf)SPD.raf=requestAnimationFrame(spdTick)},
-  tick(){lc=lc*.7+.3*(((S[0].seen?1:0)+(S[1].seen?1:0))/2);const L=[];
+  _act:0,
+  touch(){this._act=performance.now();const s=$('stage');if(s.classList.contains('calm'))s.classList.remove('calm')},
+  trip(){const c=$('tripchip'),show=ST.showTrip&&Trip.start&&src==='cam';
+    if(show){c.hidden=false;const t=IC('clock')+`<span>${fmtDur((Date.now()-Trip.start)/60000)}</span>`;if(c._h!==t){c._h=t;c.innerHTML=t}}else c.hidden=true;
+    const p=$('pill'),calm=!!(LOOK.dim&&running&&performance.now()-this._act>8000&&!p.classList.contains('alert')&&!p.classList.contains('warn'));
+    $('stage').classList.toggle('calm',calm)},
+  tick(){this.trip();lc=lc*.7+.3*(((S[0].seen?1:0)+(S[1].seen?1:0))/2);const L=[];
     if(ST.showFps)L.push(`${fpsV} إطار/ث`+(ml.on&&ml.sess?` · ذكاء ${ml.ms}م.ث`:''));
     if(ST.showConf){if(ST.lanes)L.push(`ثقة المسار ${Math.round(lc*100)}%`);if(Assist.leadM)L.push('ثقة المسافة: '+Assist.leadM.conf)}
-    Trip.update();if(ST.showTrip&&Trip.start&&src==='cam')L.push('مدة القيادة '+fmtDur((Date.now()-Trip.start)/60000));const av=Assist.avail();if(av)L.push(av);if(ST.radar&&Radar.near)L.push(`أقرب رادار: ${Radar.near.d<1000?Math.round(Radar.near.d)+' م':(Radar.near.d/1000).toFixed(1)+' كم'}`);
+    Trip.update();const av=Assist.avail();if(av)L.push(av);if(ST.radar&&Radar.near)L.push(`أقرب رادار: ${Radar.near.d<1000?Math.round(Radar.near.d)+' م':(Radar.near.d/1000).toFixed(1)+' كم'}`);
     if(ST.showFps&&govFps)L.push('تخفيف الحمل: '+govFps+' إطار/ث');if(ST.showFps&&ST.detect)L.push(Yolo.active()?`YOLO ${Yolo.ms}م.ث · ${Yolo.layout}`:(detW&&detWReady?'COCO-SSD · خلفية':model?'COCO-SSD':'كاشف الأجسام غير جاهز'));
     $('hudinfo').innerHTML=L.map(esc).join('<br>');const ys=$('yolostat');if(ys)ys.textContent=Yolo.sess?`محمّل · ${Yolo.layout||'—'} · ${Yolo.nc||'?'} فئة · ${Yolo.ms}م.ث`+(Yolo.err?' · '+Yolo.err:''):'لا يوجد موديل YOLO محمّل.';const c=$('calstat');if(c)c.textContent=Hi?`معايرة سارية — ثقة المسار ${Math.round(lc*100)}%`:'غير معايَر'}};
 window.UI=UI;
@@ -304,6 +319,18 @@ const perfSeg=()=>{const modes=[['سلس',12,'speed'],['متوازن',20,'slider
 const fillCard=c=>{const a=Cars.active();c.innerHTML=a?`<span class="th" style="${a.img?`background-image:url(${a.img})`:''}">${a.img?'':IC('car')}</span><span><b>${esc(a.name)}</b><small>${esc([a.make,a.model].filter(Boolean).join(' · ')||'—')}</small></span><button>${IC('pencil')}<span>تبديل / إدارة</span></button>`:`<span class="th">${IC('plus')}</span><span><b>لا يوجد ملف سيارة</b><small>أضف ملفاً لسيارتك</small></span><button>${IC('plus')}<span>إنشاء</span></button>`;
   c.querySelector('button').onclick=()=>{openSheet(false);a?openCars():openForm()}};
 const goFullscreen=()=>{const d=document.documentElement,f=d.requestFullscreen||d.webkitRequestFullscreen;if(f)Promise.resolve(f.call(d)).catch(()=>{});else $('msg').textContent='على الآيفون: مشاركة ← إضافة إلى الشاشة الرئيسية، ثم افتحه منها لملء الشاشة'};
+function lookControls(){const w=el('div');
+  const themes=[['داكن','dark','moon'],['أسود AMOLED','amoled','circ'],['نهاري','light','sun']];
+  const tb=themes.map(([t,v,ic])=>{const b=el('button','',IC(ic)+`<span>${t}</span>`);b.onclick=()=>{LOOK.theme=v;saveLook();applyLook();syncL()};return b});
+  const accs=[['فضي','silver','#e6edf3'],['أخضر','green','#3ecf8e'],['أزرق','blue','#5aa9ff'],['ذهبي','gold','#e7b95a']];
+  const ab=accs.map(([t,v,c])=>{const b=el('button','swa',IC('check'));b.style.setProperty('--c',c);b.title=t;b.setAttribute('aria-label','لون '+t);b.onclick=()=>{LOOK.accent=v;saveLook();applyLook();syncL()};return b});
+  const sizes=[['عادي',1],['كبير',1.12],['أكبر',1.25]];
+  const sb=sizes.map(([t,v])=>{const b=el('button','',`<span>${t}</span>`);b.onclick=()=>{LOOK.hs=v;saveLook();applyLook();syncL()};return b});
+  const dim=el('div','srow'),dsw=el('button','sw');dsw.setAttribute('role','switch');dsw.setAttribute('aria-label','إخفاء تلقائي');dim.append(el('span','','إخفاء تلقائي للعناصر الثانوية'),dsw);
+  dsw.onclick=()=>{LOOK.dim=LOOK.dim?0:1;saveLook();syncL();UI.touch()};
+  const syncL=()=>{tb.forEach((b,i)=>b.classList.toggle('on',LOOK.theme===themes[i][1]));ab.forEach((b,i)=>b.classList.toggle('on',LOOK.accent===accs[i][1]));sb.forEach((b,i)=>b.classList.toggle('on',LOOK.hs===sizes[i][1]));dsw.classList.toggle('on',!!LOOK.dim)};
+  const t1=el('div','seg'),t3=el('div','seg'),sw=el('div','swatches');t1.append(...tb);t3.append(...sb);sw.append(...ab);
+  w.append(lab('السمة'),t1,lab('اللون المميّز'),sw,lab('حجم نص الشاشة الرئيسية'),t3,dim);syncL();return w}
 const SCHEMA=[
  {t:'الحساب والملفات',ic:'user',open:1,extra:()=>{const w=el('div'),c=el('div','acard'),h=el('div','acc');c.id='acard';fillCard(c);w.append(c,h);renderAcct(h);return w}},
  {t:'مساعد السائق',ic:'radar',items:[['cars','toggle','اكتشاف السيارات الأمامية'],['approach','toggle','تنبيه الاقتراب من السيارات'],['cutin','toggle','تنبيه تغيير المسار'],['leadmove','toggle','تنبيه تحرك السيارة الأمامية'],['showSpeed','toggle','عرض السرعة الحالية'],['speedSign','toggle','قراءة حدود السرعة'],['overspeed','toggle','تنبيه تجاوز السرعة']],
@@ -317,7 +344,7 @@ const SCHEMA=[
      ta.value=Radar.list.map(r=>[r.lat,r.lon,r.name,r.limit||''].join(',')).join('\n');const b=el('button','',IC('check')+'<span>حفظ القائمة</span>'),n=el('div','note',`${Radar.list.length} رادار محفوظ. لا توجد قاعدة رادارات مدمجة؛ أضف مواقعك بنفسك.`);
      b.onclick=()=>{const a=Radar.parse(ta.value);if(a==null){n.textContent='صيغة غير صالحة';return}Radar.list=a;localStorage.setItem('maun_radars',JSON.stringify(a));n.textContent=`${a.length} رادار محفوظ.`};w.append(ta,b,n);return w}},
  {t:'الصوت والتنبيهات',ic:'sound',items:[['sound','toggle','التنبيهات الصوتية'],['visual','toggle','التنبيهات المرئية'],['vol','range','مستوى الصوت',[.1,1,.05]],['sens','select','حساسية التنبيهات',[['low','منخفضة'],['mid','متوسطة'],['high','عالية']]],['tInfo','select','صوت المعلومات',T3],['tWarn','select','صوت التحذير',T3],['tDanger','select','صوت الخطر',T3]]},
- {t:'العرض',ic:'display',items:[['gaugeStyle','select','شكل العداد',[['ring','حلقة'],['minimal','أرقام فقط']]],['gaugeSize','select','حجم العداد',[['s','صغير'],['m','وسط'],['l','كبير']]],['fit','select','عرض الكاميرا',[['cover','ملء الشاشة'],['contain','كامل الإطار']]]],
+ {t:'المظهر',ic:'palette',pre:()=>lookControls(),items:[['gaugeStyle','select','شكل العداد',[['ring','حلقة'],['minimal','أرقام فقط']]],['gaugeSize','select','حجم العداد',[['s','صغير'],['m','وسط'],['l','كبير']]],['fit','select','عرض الكاميرا',[['cover','ملء الشاشة'],['contain','كامل الإطار']]]],
    extra:()=>seg([['ملء الشاشة (المتصفح)',goFullscreen,'fullscreen']])},
  {t:'الكاميرا والمعايرة',ic:'cam',items:[['camH','select','جودة الفيديو',[[480,'480p'],[720,'720p'],[1080,'1080p']]],['camFps','select','معدل إطارات الكاميرا',[[15,'15'],[24,'24'],[30,'30']]],['fov','select','زاوية عدسة الجوال',[[55,'55°'],[65,'65°'],[75,'75°'],[85,'85°']]],['camHeight','select','ارتفاع الكاميرا عن الأرض',[[1.1,'1.1 م'],[1.2,'1.2 م'],[1.3,'1.3 م'],[1.4,'1.4 م'],[1.5,'1.5 م']]]],
    extra:()=>{const w=el('div'),r=el('div','srow'),sel=el('select');sel.id='camsel';sel.add(new Option('الخلفية (افتراضي)',''));r.append(el('span','','الكاميرا'),sel);
@@ -336,15 +363,24 @@ const SCHEMA=[
        lab('موديل المسارات (UFLD v1)'),seg([['من ملف',()=>$('mlf').click(),'upload'],['من رابط',()=>$('mlu').click(),'link'],['تشغيل / إيقاف',()=>$('mlt').click(),'play']]));return w}},
  {t:'البيانات والتعلم',ic:'chart',extra:()=>{const w=el('div'),lg=el('div');lg.id='log';w.append(lab('سجّل ما تلاحظه ليتحسن النظام:'),seg([['فاتني تنبيه',()=>$('fn').click(),'bell'],['الخطوط غلط',()=>{$('bl').click();openSheet(false)},'lanes']]),seg([['سجل الأحداث',()=>$('logb').click(),'list'],['رفع الأحداث',()=>$('sync').click(),'cloudup']]),lg);return w}},
  {t:'متقدم',ic:'sliders',items:[['showFps','toggle','عرض FPS'],['showConf','toggle','عرض الدقة والثقة']],extra:()=>seg([['نافذة المنظور (فحص)',()=>$('dbg').click(),'eye']])}];
-function renderSettings(){const b=$('sheetbody'),open=[...b.querySelectorAll('details[open]')].map(d=>d.dataset.t);b.innerHTML='';
-  for(const sec of SCHEMA){const d=el('details','sec');d.dataset.t=sec.t;if(sec.open||open.includes(sec.t))d.open=true;
-    d.append(el('summary','',(sec.ic?`<span class="hic">${IC(sec.ic)}</span>`:'')+`<span class="st">${esc(sec.t)}</span>`+IC('chev')));
-    for(const[k,type,label,opts]of(sec.items||[])){const row=el('div','srow');row.append(el('span','',esc(label)));
-      if(type==='toggle'){const sw=el('button','sw'+(ST[k]?' on':''));sw.setAttribute('role','switch');sw.setAttribute('aria-label',label);sw.onclick=()=>{ST[k]=ST[k]?0:1;sw.classList.toggle('on',!!ST[k]);changed(k)};row.append(sw)}
-      else if(type==='select'){const s=el('select');for(const[v,t]of opts)s.add(new Option(t,v));s.value=String(ST[k]);if(s.value===''&&ST[k]!==''){s.add(new Option(String(ST[k]),ST[k]));s.value=String(ST[k])}s.onchange=()=>{ST[k]=isNaN(+s.value)||s.value===''?s.value:+s.value;changed(k)};row.append(s)}
-      else{const r=el('input');r.type='range';[r.min,r.max,r.step]=opts;r.value=ST[k];r.onchange=()=>{ST[k]=+r.value;changed(k)};row.append(r)}
-      d.append(row)}
-    if(sec.extra)d.append(sec.extra());b.append(d)}}
+let curSec=null,lastTwo=null;
+const twoPane=()=>window.matchMedia('(min-width:700px) and (orientation:landscape)').matches;
+function secBody(sec){const out=[];if(sec.pre)out.push(sec.pre());
+  for(const[k,type,label,opts]of(sec.items||[])){const row=el('div','srow');row.append(el('span','',esc(label)));
+    if(type==='toggle'){const sw=el('button','sw'+(ST[k]?' on':''));sw.setAttribute('role','switch');sw.setAttribute('aria-label',label);sw.onclick=()=>{ST[k]=ST[k]?0:1;sw.classList.toggle('on',!!ST[k]);changed(k)};row.append(sw)}
+    else if(type==='select'){const s=el('select');for(const[v,t]of opts)s.add(new Option(t,v));s.value=String(ST[k]);if(s.value===''&&ST[k]!==''){s.add(new Option(String(ST[k]),ST[k]));s.value=String(ST[k])}s.onchange=()=>{ST[k]=isNaN(+s.value)||s.value===''?s.value:+s.value;changed(k)};row.append(s)}
+    else{const r=el('input');r.type='range';[r.min,r.max,r.step]=opts;r.value=ST[k];r.onchange=()=>{ST[k]=+r.value;changed(k)};row.append(r)}
+    out.push(row)}
+  if(sec.extra)out.push(sec.extra());return out}
+function renderSettings(){const b=$('sheetbody'),rail=$('rail'),two=twoPane();lastTwo=two;
+  if(two){if(!curSec||!SCHEMA.some(x=>x.t===curSec))curSec=SCHEMA[0].t;rail.innerHTML='';
+    for(const sec of SCHEMA){const r=el('button','rbtn'+(sec.t===curSec?' on':''),`<span class="hic">${IC(sec.ic)}</span><span class="st">${esc(sec.t)}</span>`);r.dataset.t=sec.t;r.onclick=()=>{curSec=sec.t;renderSettings()};rail.append(r)}
+    const sec=SCHEMA.find(x=>x.t===curSec),pane=el('div','pane');pane.append(el('h4','',esc(sec.t)));secBody(sec).forEach(n=>pane.append(n));
+    b.innerHTML='';b.append(pane);b.scrollTop=0}
+  else{const open=[...b.querySelectorAll('details[open]')].map(d=>d.dataset.t);rail.innerHTML='';b.innerHTML='';
+    for(const sec of SCHEMA){const d=el('details','sec');d.dataset.t=sec.t;if(sec.open||open.includes(sec.t))d.open=true;
+      d.append(el('summary','',(sec.ic?`<span class="hic">${IC(sec.ic)}</span>`:'')+`<span class="st">${esc(sec.t)}</span>`+IC('chev')));
+      secBody(sec).forEach(n=>d.append(n));b.append(d)}}}
 function refreshSheet(){const c=$('calstat');if(c)c.textContent=Hi?`معايرة سارية — ثقة المسار ${Math.round(lc*100)}%`:'غير معايَر';renderChip()}
 const openSheet=o=>{$('sheet').classList.toggle('on',o);$('scrim').classList.toggle('on',o);if(o)refreshSheet()};
 
@@ -367,7 +403,14 @@ const Cars={list:[],act:'',
       d.onclick=()=>{this.setActive(c.id);closeCars()};d.querySelector('.ed').onclick=e=>{e.stopPropagation();openForm(c)};g.append(d)}
     const a=el('div','card add',`<div><span class="plusc">${IC('plus')}</span>سيارة جديدة</div>`);a.onclick=()=>openForm();g.append(a)}};
 function renderChip(){const c=$('acard');if(c)fillCard(c)}
-function renderIntro(){const c=Cars.active(),has=Cars.list.length,box=$('introcar');
+const gpsPerm={state:'unknown'};
+function renderReady(){const r=$('ready');if(!r)return;r.style.display=Cars.list.length?'':'none';
+  const cal=!!localStorage.getItem('pts-cam-'+Cars.activeId()),gs=gpsPerm.state,det=!!(window.detOK&&window.detOK());
+  const items=[[gs==='granted'?'ok':gs==='denied'?'warn':'',gs==='granted'?'الموقع: مسموح':gs==='denied'?'الموقع: مرفوض (السرعة غير متاحة)':'الموقع: يُطلب عند البدء'],
+    [cal?'ok':'',cal?'المعايرة: محفوظة':'المعايرة: تلقائية عند البدء'],[det?'ok':'',det?'الكاشف: جاهز':'الكاشف: يُحمَّل عند البدء']];
+  const h=items.map(([k,t])=>`<span class="rd ${k}"><i></i>${esc(t)}</span>`).join('');if(r._h!==h){r._h=h;r.innerHTML=h}}
+try{navigator.permissions&&navigator.permissions.query({name:'geolocation'}).then(p=>{gpsPerm.state=p.state;renderReady();p.onchange=()=>{gpsPerm.state=p.state;renderReady()}}).catch(()=>{})}catch(e){}
+function renderIntro(){renderReady();const c=Cars.active(),has=Cars.list.length,box=$('introcar');
   document.querySelector('#intro .row').style.display=has?'':'none';
   if(!has){box.innerHTML='<p style="color:var(--mu);margin:0 0 14px;font-size:14px">أهلاً بك. ابدأ بإنشاء ملف لسيارتك.</p><button class="primary" id="mk1">إنشاء ملف السيارة الأول</button>'+(Cloud.ready()?'<div style="margin-top:12px"><button class="btn" id="haveacct">لدي حساب في MAUN</button></div>':'');$('mk1').onclick=()=>openForm();if($('haveacct'))$('haveacct').onclick=openCars}
   else{box.innerHTML=`<div class="icar"><span class="th" style="${c.img?`background-image:url(${c.img})`:''}">${c.img?'':IC('car')}</span><span><b>${esc(c.name)}</b><small>${esc([c.make,c.model].filter(Boolean).join(' · '))}</small></span></div>`;box.firstChild.onclick=openCars}}
@@ -434,8 +477,11 @@ $('ppfloat').onclick=()=>{video.paused?video.play():video.pause()};video.addEven
 $('carsx').onclick=closeCars;$('sync').onclick=()=>Cloud.syncEvents();
 $('dbg').addEventListener('click',()=>{});
 (()=>{const m=$('msg');let t;new MutationObserver(()=>{m.classList.add('show');clearTimeout(t);t=setTimeout(()=>m.classList.remove('show'),6500)}).observe(m,{childList:true,characterData:true,subtree:true})})();
-setAR(16/9);Trip.load();Cars.load();Cloud.init();Radar.load();loadST(Cars.act);applyST();renderChip();renderIntro();renderSettings();
+applyLook();setAR(16/9);Trip.load();Cars.load();Cloud.init();Radar.load();loadST(Cars.act);applyST();renderChip();renderIntro();renderSettings();
 if(Cloud.authed())Cloud.syncCars().catch(()=>{});
-setInterval(()=>{if(!running&&UI.tick)UI.tick()},2000);
+setInterval(()=>{if(!running&&UI.tick)UI.tick();renderReady()},2000);
 if(!Cars.list.length)setTimeout(()=>{},0);
 $('vidbtn').onclick=()=>$('file').click();
+
+document.addEventListener('pointerdown',()=>UI.touch());
+let _rz;window.addEventListener('resize',()=>{clearTimeout(_rz);_rz=setTimeout(()=>{if(twoPane()!==lastTwo)renderSettings()},200)});
