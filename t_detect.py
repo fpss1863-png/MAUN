@@ -1,0 +1,58 @@
+import sys; sys.path.insert(0,'/home/claude/tests')
+from common import *
+YOLO_MOCK="""window.__out=null;window.__dims=null;window.__need=0;
+window.ort={env:{wasm:{}},InferenceSession:{create:async()=>({inputNames:['images'],outputNames:['output0'],
+ run:async(f)=>{const t=f.images;if(window.__need&&t.dims[2]!==window.__need)throw new Error('invalid dimensions for input: expected '+window.__need);return{output0:{data:window.__out,dims:window.__dims}}}})},
+ Tensor:class{constructor(ty,d,s){this.data=d;this.dims=s}}};"""
+with sync_playwright() as p:
+    b,pg,errs=open_page(p)
+    pg.evaluate("ST.cars=1;ST.signs=1;running=false;initModel()"); pg.wait_for_timeout(2000)
+    st=pg.evaluate("({worker:!!detW,ready:detWReady,mainModel:!!model,detOK:window.detOK()})")
+    ok("W1 الكشف يبدأ في خيط خلفي ويصبح جاهزاً", st['worker'] and st['ready'] and not st['mainModel'] and st['detOK'], st)
+    pg.evaluate("dets=[];nextDet=0;detWBusy=false;detWSending=false;runDet()"); pg.wait_for_timeout(1200)
+    cls=pg.evaluate("dets.map(d=>d.class)"); ok("W2 نتائج الخيط تُدمج", 'car' in cls and 'person' in cls, cls)
+    pg.evaluate("detWBusy=true;detWT=performance.now()-5000;detWFail=0;nextDet=0;runDet()"); ok("W3 مراقب التعليق يحسب الفشل", pg.evaluate("detWFail")>=1)
+    pg.evaluate("dropDetWorker('اختبار')"); pg.wait_for_timeout(1500)
+    st=pg.evaluate("({worker:!!detW,mainModel:!!model})"); ok("W4 فشل الخلفية يرجّع للخيط الرئيسي", (not st['worker']) and st['mainModel'], st)
+    pg.evaluate("dets=[];nextDet=0;detBusy=false;runDet()"); pg.wait_for_timeout(300); ok("W5 الكشف الرئيسي يعمل", 'car' in pg.evaluate("dets.map(d=>d.class)"))
+    ok("W6 لا أخطاء", not errs, errs); b.close()
+    b,pg,errs=open_page(p)
+    pg.evaluate("setCalib([[209,152],[271,152],[336,220],[144,220]])")
+    r=pg.evaluate("[Assist.isOwn({bbox:[100,200,280,70]}),Assist.isOwn({bbox:[220,130,40,32]}),Assist.isOwn({bbox:[200,150,120,90]}),Assist.isOwn({bbox:[20,215,60,55]})]")
+    ok("O1 غطاء سيارتك يُستبعد والسيارات أمامك لا", r==[True,False,False,False], r)
+    r=pg.evaluate("""()=>{const D=new Uint8ClampedArray(480*270*4).fill(120);const cx=410,cy=70;
+      for(let y=0;y<270;y++)for(let x=0;x<480;x++){const i=(y*480+x)*4,d=Math.hypot(x-cx,y-cy);let R=120,G=120,B=120;if(d<30&&d>21){R=210;G=20;B=20}else if(d<=21){R=G=B=245}D[i]=R;D[i+1]=G;D[i+2]=B;D[i+3]=255}
+      const s=findSign(D);return s?[Math.round(s.w),Math.round(s.h)]:null}""")
+    ok("O2 لوحة سرعة دائرية حمراء تُكتشف", r is not None and 14<=r[0]<=120, r)
+    ok("O3 الأرقام العربية والفارسية تُقرأ", pg.evaluate("[toWestern('١٢٠'),toWestern('٨٠'),toWestern('۹۰'),toWestern('120')]")==[120,80,90,120])
+    r=pg.evaluate("""()=>{const seq=[];let t=1000;govFps=0;govT=0;ST.procFps=30;loopEMA=30;for(let i=0;i<4;i++){t+=1100;governor(t);seq.push(govFps)}
+      loopEMA=5;t+=1100;governor(t);seq.push(govFps);t+=1100;governor(t);seq.push(govFps);return seq}""")
+    ok("P1 مراقب الحمل يخفض ثم يرجع", r==[25,20,15,10,15,20], r)
+    pg.evaluate("localStorage.clear()"); pg.reload(); pg.wait_for_timeout(900)
+    open_section(pg,'الكاميرا والمعايرة')
+    pg.click("#sheetbody button:has-text('سلس')"); ok("P2 «سلس» يضبط 12", pg.evaluate("ST.procFps")==12)
+    ok("P3 الزر المختار مفعّل", pg.evaluate("[...document.querySelectorAll('#sheetbody .seg button.on')].some(b=>b.textContent.includes('سلس'))"))
+    pg.click("#sheetbody button:has-text('دقيق')"); ok("P4 «دقيق» يضبط 30", pg.evaluate("ST.procFps")==30)
+    ok("E2 لا أخطاء", not errs, errs); b.close()
+    b,pg,errs=open_page(p); pg.add_init_script(YOLO_MOCK); pg.reload(); pg.evaluate(ROAD); pg.wait_for_timeout(900)
+    pg.set_input_files("#file","/home/claude/tests/road.webm"); pg.wait_for_timeout(1500)
+    pg.evaluate("ST.cars=1;ST.signs=1;ST.yolo=1;ST.yoloSize=640;ST.yoloConf=.4;ST.yoloNames='';dets=[];Assist.tr=[]")
+    pg.evaluate("Yolo.load(new ArrayBuffer(8))"); pg.wait_for_timeout(200)
+    ok("Y1 تحميل جلسة YOLO", pg.evaluate("!!Yolo.sess && Yolo.active()"))
+    pg.evaluate("""()=>{const A=8400,C=84,d=new Float32Array(C*A);window.__dims=[1,C,A];window.__out=d;
+      const put=(i,cx,cy,w,h,cls,s)=>{d[0*A+i]=cx;d[1*A+i]=cy;d[2*A+i]=w;d[3*A+i]=h;d[(4+cls)*A+i]=s};put(10,320,300,200,160,2,.9);put(11,324,302,196,158,2,.7);put(12,500,150,60,60,11,.8)}""")
+    pg.evaluate("Yolo.busy=false;Yolo.next=0;Yolo.run()"); pg.wait_for_timeout(500)
+    r=pg.evaluate("dets.map(x=>({c:x.class,b:x.bbox.map(Math.round)}))")
+    ok("Y2 فك v8 + NMS", len(r)==2 and any(x['c']=='car' for x in r) and any(x['c']=='stop sign' for x in r), r)
+    pg.evaluate("""()=>{const A=8400,C=84,d=new Float32Array(C*A);window.__dims=[1,A,C];window.__out=d;d[10*C+0]=320;d[10*C+1]=300;d[10*C+2]=200;d[10*C+3]=160;d[10*C+4+7]=.85;dets=[];Yolo.busy=false;Yolo.next=0}""")
+    pg.evaluate("Yolo.run()"); pg.wait_for_timeout(500); ok("Y4 تنسيق مقلوب", pg.evaluate("dets.map(x=>x.class)")==['truck'])
+    pg.evaluate("""()=>{const d=new Float32Array(300*6);window.__dims=[1,300,6];window.__out=d;d.set([220,220,420,380,.77,5],0);dets=[];Yolo.busy=false;Yolo.next=0}""")
+    pg.evaluate("Yolo.run()"); pg.wait_for_timeout(500); ok("Y5 تنسيق end-to-end", pg.evaluate("Yolo.layout")=='end2end' and pg.evaluate("dets.map(x=>x.class)")==['bus'])
+    pg.evaluate("""()=>{ST.yoloNames='car,speed limit';const A=8400,C=6,d=new Float32Array(C*A);window.__dims=[1,C,A];window.__out=d;d[0*A+5]=400;d[1*A+5]=200;d[2*A+5]=50;d[3*A+5]=50;d[(4+1)*A+5]=.9;dets=[];Yolo.busy=false;Yolo.next=0}""")
+    pg.evaluate("Yolo.run()"); pg.wait_for_timeout(500); ok("Y6 فئات مخصصة", pg.evaluate("dets.map(x=>x.class)")==['speed limit'])
+    pg.evaluate("""()=>{window.__need=416;ST.yoloSize=640;Yolo.fails=0;Yolo.busy=false;Yolo.next=0;window.__dims=[1,6,8400];window.__out=new Float32Array(6*8400)}""")
+    for _ in range(5): pg.evaluate("Yolo.busy=false;Yolo.next=0;Yolo.run()"); pg.wait_for_timeout(150)
+    ok("Y7 يصحّح حجم المدخل تلقائياً", pg.evaluate("ST.yoloSize")==416)
+    pg.evaluate("ST.yoloNames='pip install ultralytics\\nyolo export model=yolo11n.pt format=onnx imgsz=640'"); ok("Y8 أمر الطرفية في الأسماء يُتجاهل", pg.evaluate("Yolo.names()===COCO"))
+    ok("E3 لا أخطاء", not errs, errs); b.close()
+summary()
